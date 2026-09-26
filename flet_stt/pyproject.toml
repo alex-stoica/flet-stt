@@ -3,7 +3,7 @@ name = "flet-stt"
 version = "0.2.0"
 description = "Speech-to-text for Flet apps via OS-native recognition (Android/iOS)"
 requires-python = ">=3.11"
-readme = "../README.md"
+readme = "README.md"
 license = "MIT"
 authors = [
     {name = "Alex Stoica", email = "alexstoica@protonmail.com"},

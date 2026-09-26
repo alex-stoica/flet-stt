@@ -1,12 +1,4 @@
-"""Automated build+deploy script for flet-stt demo.
-
-Pipeline:
-  flet build apk
-    -> patch app.zip (replace .pth editable with real .py files)
-    -> regenerate app.zip.hash
-    -> flutter build apk --release
-    -> adb uninstall + install + launch
-"""
+"""Build, patch, and install the demo while preserving app data."""
 
 import hashlib
 import os
@@ -80,12 +72,7 @@ def flutter_cmd():
 
 
 def step_flet_build():
-    """Step 1: run flet build apk.
-
-    Temporarily removes flet-stt from pyproject.toml so serious_python
-    doesn't try to pip-install it (it's not on PyPI). The Python files
-    are injected later in step 2.
-    """
+    """Build the shell; inject local extension sources afterward."""
     print("\n=== Step 1: flet build apk ===")
     pyproject = ROOT / "pyproject.toml"
     original = pyproject.read_text(encoding="utf-8")
@@ -252,17 +239,14 @@ def step_flutter_build():
 
 
 def step_install():
-    """Step 5: adb uninstall + install + launch."""
+    """Install and launch without clearing data."""
     print("\n=== Step 5: install on device ===")
     apk = BUILD_FLUTTER / "build" / "app" / "outputs" / "flutter-apk" / "app-release.apk"
     if not apk.exists():
         print(f"ERROR: APK not found at {apk}")
         sys.exit(1)
 
-    subprocess.run(["adb", "uninstall", PACKAGE_ID], capture_output=True)
-    print(f"  uninstalled {PACKAGE_ID} (if present)")
-
-    run(["adb", "install", str(apk)])
+    run(["adb", "install", "-r", str(apk)])
     print("  installed successfully")
 
     run(["adb", "shell", "monkey", "-p", PACKAGE_ID, "-c", "android.intent.category.LAUNCHER", "1"])

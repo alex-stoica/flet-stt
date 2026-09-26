@@ -36,13 +36,32 @@ jobs:
 
   flutter:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flutter-version: "3.41.4"
+            flet-version: "0.82.0"
+            speech-version: "7.4.0"
+          - flutter-version: "3.44.4"
+            flet-version: "latest"
     steps:
       - uses: actions/checkout@v6
 
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: "3.41.4"
+          flutter-version: ${{ matrix.flutter-version }}
+
+      - name: Select dependency versions
+        if: matrix.flet-version != 'latest'
+        working-directory: flet_stt/src/flutter/flet_stt
+        run: |
+          cat > pubspec_overrides.yaml <<EOF
+          dependency_overrides:
+            flet: ${{ matrix.flet-version }}
+            speech_to_text: ${{ matrix.speech-version }}
+          EOF
 
       - name: Resolve Flutter extension dependencies
         working-directory: flet_stt/src/flutter/flet_stt

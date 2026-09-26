@@ -10,26 +10,18 @@ pip install flet-stt
 
 ### App pyproject.toml setup
 
-Three things are required in your app's `pyproject.toml` for APK builds:
+For APK builds, declare the package and microphone permission:
 
 ```toml
 [project]
 dependencies = ["flet>=0.82.0", "flet-stt"]
 
-# 1. microphone permission
 [tool.flet.android.permission]
 "android.permission.RECORD_AUDIO" = true
-
-# 2. prevent source shadowing in APK
-[tool.flet.app]
-exclude = ["flet_stt"]
-
-# 3. extension discovery
-[tool.flet.dev_packages]
-flet-stt = "flet_stt"
 ```
 
-All three are needed. Missing any one causes silent failures or build errors.
+For local extension development, use this repository's `tool.flet.dev_packages`
+and `tool.flet.app.exclude` settings.
 
 ## Quick start
 
@@ -73,14 +65,13 @@ page.overlay.append(stt)
 stt = FletStt()
 ```
 
-### 2. Always uninstall before reinstalling APK
+### 2. Rebuild before reinstalling
 
-Flet's `serious_python` caches the extracted Python environment. `adb install -r` silently runs old code.
+Install the rebuilt APK with `adb install -r path/to/app.apk` to preserve app data.
+After manually changing `app.zip`, regenerate its hash and rebuild the APK.
 
-```bash
-adb uninstall com.yourapp.package
-adb install build/apk/app-release.apk
-```
+The `^7.4.0` dependency supports older SDKs; speech_to_text 7.5 requires
+Flutter 3.44/Dart 3.12. CI checks both SDK generations.
 
 ### 3. on_device=True may silently produce no results
 

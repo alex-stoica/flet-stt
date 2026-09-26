@@ -1,9 +1,4 @@
-"""Advanced speech-to-text demo — showcases all flet-stt features.
-
-Controls for pause duration, cancel on error, sample rate, listen mode,
-on-device toggle, plus live status indicators for permission, listening
-state, system locale, and sound level.
-"""
+"""Speech recognition settings and live status demo."""
 
 import json
 import flet as ft
@@ -34,6 +29,7 @@ def main(page: ft.Page):
 
     cancel_switch = ft.Switch(label="Cancel on error", value=True)
     on_device_switch = ft.Switch(label="On-device recognition", value=False)
+    continuous_switch = ft.Switch(label="Continuous (auto-restart)", value=False)
 
     sample_rate_dd = ft.Dropdown(
         label="Sample rate",
@@ -125,7 +121,9 @@ def main(page: ft.Page):
                         ft.Text(f'"{alt["text"]}" ({c:.0%})', size=12, color=ft.Colors.GREY_600, italic=True)
                     )
 
-            reset_mic()
+            # Keep the mic active between continuous results.
+            if not continuous_switch.value:
+                reset_mic()
             page.update()
 
     def on_error(e):
@@ -204,12 +202,14 @@ def main(page: ft.Page):
                 pause_for_seconds=int(pause_slider.value),
                 cancel_on_error=cancel_switch.value,
                 sample_rate=int(sample_rate_dd.value),
+                continuous=continuous_switch.value,
             )
         page.update()
 
     async def init_stt(e=None):
         try:
-            available = await stt.initialize()
+            # Enable native diagnostics.
+            available = await stt.initialize(debug_logging=True, final_timeout_seconds=2.0)
         except SttError as exc:
             result.value = str(exc)
             result.color = ft.Colors.RED
@@ -254,6 +254,7 @@ def main(page: ft.Page):
                 ft.Text("Listen settings", size=16, weight=ft.FontWeight.W_600),
                 ft.Row([listen_mode_dd, sample_rate_dd], spacing=12, wrap=True),
                 ft.Row([cancel_switch, on_device_switch], spacing=12, wrap=True),
+                ft.Row([continuous_switch], spacing=12, wrap=True),
                 pause_label,
                 pause_slider,
 
@@ -274,6 +275,8 @@ def main(page: ft.Page):
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         ),
     )
+    page.run_task(init_stt)
 
 
-ft.run(main)
+if __name__ == "__main__":
+    ft.run(main)
