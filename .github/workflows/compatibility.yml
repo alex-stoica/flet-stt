@@ -40,28 +40,41 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - flutter-version: "3.41.4"
-            flet-version: "0.82.0"
+          - flet-version: "0.82.0"
             speech-version: "7.4.0"
-          - flutter-version: "3.44.4"
-            flet-version: "latest"
+          - flet-version: "latest"
     steps:
       - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Resolve Flet and Flutter
+        id: versions
+        env:
+          FLET_VERSION: ${{ matrix.flet-version }}
+        run: |
+          requirement=flet
+          if [ "$FLET_VERSION" != latest ]; then requirement="flet==$FLET_VERSION"; fi
+          python -m pip install "$requirement"
+          python -c "from flet.version import flet_version, flutter_version; print('flet=' + flet_version); print('flutter=' + flutter_version)" >> "$GITHUB_OUTPUT"
 
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ matrix.flutter-version }}
+          flutter-version: ${{ steps.versions.outputs.flutter }}
 
       - name: Select dependency versions
-        if: matrix.flet-version != 'latest'
         working-directory: flet_stt/src/flutter/flet_stt
+        env:
+          FLET_VERSION: ${{ steps.versions.outputs.flet }}
+          SPEECH_VERSION: ${{ matrix.speech-version }}
         run: |
-          cat > pubspec_overrides.yaml <<EOF
-          dependency_overrides:
-            flet: ${{ matrix.flet-version }}
-            speech_to_text: ${{ matrix.speech-version }}
-          EOF
+          printf 'dependency_overrides:\n  flet: "%s"\n' "$FLET_VERSION" > pubspec_overrides.yaml
+          if [ -n "$SPEECH_VERSION" ]; then
+            printf '  speech_to_text: "%s"\n' "$SPEECH_VERSION" >> pubspec_overrides.yaml
+          fi
 
       - name: Resolve Flutter extension dependencies
         working-directory: flet_stt/src/flutter/flet_stt
@@ -70,3 +83,7 @@ jobs:
       - name: Analyze Flutter extension
         working-directory: flet_stt/src/flutter/flet_stt
         run: flutter analyze
+
+      - name: Test speech lifecycle
+        working-directory: flet_stt/src/flutter/flet_stt
+        run: flutter test
