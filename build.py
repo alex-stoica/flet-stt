@@ -6,10 +6,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parent
 BUILD_FLUTTER = ROOT / "build" / "flutter"
 APP_ZIP = BUILD_FLUTTER / "app" / "app.zip"
 APP_ZIP_HASH = BUILD_FLUTTER / "app" / "app.zip.hash"
@@ -72,41 +74,21 @@ def flutter_cmd():
 
 
 def step_flet_build():
-    """Build the shell; inject local extension sources afterward."""
+    """Build with local STT."""
     print("\n=== Step 1: flet build apk ===")
-    pyproject = ROOT / "pyproject.toml"
-    original = pyproject.read_text(encoding="utf-8")
-
-    # Strip flet-stt from [tool.poetry.dependencies]
-    stripped = re.sub(r'\nflet-stt\s*=\s*\{[^}]+\}\n', '\n', original)
-    pyproject.write_text(stripped, encoding="utf-8")
-    print("  temporarily removed flet-stt from pyproject.toml")
-
-    try:
+    with tempfile.TemporaryDirectory() as temp:
+        constraint = Path(temp) / "stt.txt"
+        constraint.write_text(f"flet-stt @ {(ROOT / 'flet_stt').as_uri()}\n", encoding="utf-8")
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
-        run("flet build apk -v", cwd=str(ROOT), env=env)
-    finally:
-        pyproject.write_text(original, encoding="utf-8")
-        print("  restored pyproject.toml")
+        env["PIP_CONSTRAINT"] = " ".join(filter(None, (env.get("PIP_CONSTRAINT"), constraint.as_uri())))
+        run(["flet", "build", "apk", "-v"], cwd=str(ROOT), env=env)
 
 
 def step_patch_app_zip():
-    """Step 2: patch app.zip and site-packages.
+    """Refresh the legacy app archive."""
+    if not APP_ZIP.is_file():
+        sys.exit(f"Missing {APP_ZIP}. Run flet build first.")
 
-    - Replace main.py in app.zip with the project's main.py
-    - Remove stale editable-install artifacts from app.zip
-    - Inject flet_stt Python files into build/site-packages/{abi}/ so they
-      get bundled into libpythonsitepackages.so during the Gradle build
-    """
-    print("\n=== Step 2: patch app.zip + site-packages ===")
-    if not APP_ZIP.exists():
-        print(f"ERROR: {APP_ZIP} not found. Run flet build first.")
-        sys.exit(1)
-
-    py_files = list(PACKAGE_SRC.glob("*.py"))
-    print(f"  found {len(py_files)} .py files in {PACKAGE_SRC}")
-
-    # --- Patch app.zip: replace main.py, strip stale flet_stt artifacts ---
     tmp_zip = APP_ZIP.with_suffix(".tmp")
     with zipfile.ZipFile(APP_ZIP, "r") as zin, zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zout:
         for item in zin.infolist():
@@ -133,7 +115,27 @@ def step_patch_app_zip():
     tmp_zip.replace(APP_ZIP)
     print("  app.zip patched")
 
-    # --- Inject flet_stt into site-packages for each ABI ---
+    step_update_hash()
+
+
+def staged_python_app():
+    staging = ROOT / "build" / "python-app"
+    if not staging.is_dir():
+        return None
+    pubspec = (BUILD_FLUTTER / "pubspec.yaml").read_text(encoding="utf-8")
+    if re.search(r"""(?m)^\s*-\s*['"]?app/(?:app\.zip)?['"]?\s*$""", pubspec):
+        return None
+    return staging
+
+
+def step_refresh_python():
+    if staging := staged_python_app():
+        shutil.copy2(ROOT / "main.py", staging / "main.py")
+        (staging / "main.pyc").unlink(missing_ok=True)
+    else:
+        step_patch_app_zip()
+
+    py_files = list(PACKAGE_SRC.glob("*.py"))
     site_packages = ROOT / "build" / "site-packages"
     if not site_packages.exists():
         print("  WARNING: build/site-packages not found, skipping injection")
@@ -146,6 +148,7 @@ def step_patch_app_zip():
         pkg_dir.mkdir(exist_ok=True)
         for py_file in py_files:
             shutil.copy2(py_file, pkg_dir / py_file.name)
+            (pkg_dir / (py_file.stem + ".pyc")).unlink(missing_ok=True)
         print(f"  injected flet_stt into site-packages/{abi_dir.name}/")
 
 
@@ -157,8 +160,40 @@ def step_update_hash():
     print(f"  hash: {sha256}")
 
 
+def register_stt():
+    lib = BUILD_FLUTTER / "lib"
+    path = lib / "main.dart"
+    original = path.read_text(encoding="utf-8")
+    if re.search(r"""(?m)^\s*import\s+['"]flet_generated\.dart['"]""", original):
+        path = lib / "flet_generated.dart"
+        if not path.is_file():
+            sys.exit(f"Missing extension registry: {path}")
+        original = path.read_text(encoding="utf-8")
+    registry = re.search(r"\bList<FletExtension>\s+extensions\s*=\s*\[(?P<body>[^\]]*)\]", original)
+    if not registry:
+        sys.exit(f"Could not find the Flet extension list in {path.name}")
+
+    uri = "package:flet_stt/flet_stt.dart"
+    imported = re.search(rf"""(?m)^\s*import\s+['"]{re.escape(uri)}['"](?:\s+as\s+(\w+))?\s*;""", original)
+    alias = imported[1] if imported else "flet_stt"
+    constructor = f"{alias}.Extension()" if alias else "Extension()"
+    entries = re.sub(r"//[^\n]*|/\*.*?\*/", "", registry["body"], flags=re.DOTALL)
+    text = original
+    if not re.search(rf"(?:^|,)\s*(?:const\s+)?{re.escape(constructor)}\s*(?=,|$)", entries):
+        start = registry.start("body")
+        text = text[:start] + f"\n  {constructor},\n" + text[start:].lstrip("\r\n")
+    if not imported:
+        first_import = re.search(r"(?m)^import\s+", text)
+        if not first_import:
+            sys.exit(f"Could not find Dart imports in {path.name}")
+        start = first_import.start()
+        text = text[:start] + f"import '{uri}' as {alias};\n" + text[start:]
+    if text != original:
+        path.write_text(text, encoding="utf-8")
+
+
 def step_inject_dart_extension():
-    """Step 3b: add flet_stt Dart extension to build's pubspec.yaml and main.dart."""
+    """Stage and register STT."""
     print("\n=== Step 3b: inject flet_stt Dart extension ===")
 
     # Copy Dart source
@@ -198,30 +233,7 @@ def step_inject_dart_extension():
         print("  added flet_stt dependency to pubspec.yaml")
     run([*flutter_cmd(), "pub", "get"], cwd=str(BUILD_FLUTTER))
 
-    # Patch main.dart - import and register extension
-    main_dart = BUILD_FLUTTER / "lib" / "main.dart"
-    main_text = main_dart.read_text(encoding="utf-8")
-    if "package:flet_stt" not in main_text:
-        main_text, count = re.subn(
-            r'(import\s+"python\.dart";)',
-            r"\1\nimport 'package:flet_stt/flet_stt.dart' as flet_stt;",
-            main_text,
-            count=1,
-        )
-        if count == 0:
-            print('  ERROR: could not find \'import "python.dart";\' in main.dart')
-            sys.exit(1)
-        main_text, count = re.subn(
-            r'(List<FletExtension>\s+extensions\s*=\s*\[)\s*\]',
-            r'\1\n  flet_stt.Extension(),\n]',
-            main_text,
-            count=1,
-        )
-        if count == 0:
-            print("  ERROR: could not find extensions list in main.dart")
-            sys.exit(1)
-        main_dart.write_text(main_text, encoding="utf-8")
-        print("  registered flet_stt extension in main.dart")
+    register_stt()
 
 
 def step_flutter_build():
@@ -229,13 +241,27 @@ def step_flutter_build():
     print("\n=== Step 4: flutter build apk --release ===")
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
-    # Point to site-packages if it exists (older flet versions create it)
+    if staging := staged_python_app():
+        env["SERIOUS_PYTHON_APP"] = str(staging)
+        version_file = staging.parent / ".python-version"
+        if version_file.is_file():
+            env["SERIOUS_PYTHON_VERSION"] = version_file.read_text().strip()
     site_packages = ROOT / "build" / "site-packages"
     if site_packages.exists():
         env["SERIOUS_PYTHON_SITE_PACKAGES"] = str(site_packages)
         print(f"  SERIOUS_PYTHON_SITE_PACKAGES={site_packages}")
 
-    run([*flutter_cmd(), "build", "apk", "--release"], cwd=str(BUILD_FLUTTER), env=env)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    run([*flutter_cmd(), "build", "apk", "--release", "--build-name", project["version"]],
+        cwd=str(BUILD_FLUTTER), env=env)
+    apk = BUILD_FLUTTER / "build/app/outputs/flutter-apk/app-release.apk"
+    output = ROOT / "build/apk" / f"{project['name']}.apk"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in ("", ".sha1"):
+        target = output.with_name(output.name + suffix)
+        temp = target.with_suffix(target.suffix + ".tmp")
+        shutil.copyfile(apk.with_name(apk.name + suffix), temp)
+        temp.replace(target)
 
 
 def step_install():
@@ -264,8 +290,7 @@ def main():
     if not args.skip_flet:
         step_flet_build()
 
-    step_patch_app_zip()
-    step_update_hash()
+    step_refresh_python()
     step_inject_dart_extension()
     step_flutter_build()
 
