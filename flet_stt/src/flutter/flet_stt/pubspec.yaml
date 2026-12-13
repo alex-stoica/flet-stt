@@ -1,7 +1,16 @@
 name: flet_stt
 description: Speech-to-text for Flet
-version: 0.2.2
+version: 0.3.0
 publish_to: none
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.alexstoica.flet_stt
+        pluginClass: OfflineSpeechPlugin
+      ios:
+        pluginClass: OfflineSpeechPlugin
 
 environment:
   sdk: '>=3.8.0 <4.0.0'

@@ -1,6 +1,6 @@
 # flet-stt
 
-Speech-to-text for Flet apps via OS-native recognition (Android/iOS).
+Native Flet dictation for Android/iOS.
 
 ## Install
 
@@ -10,7 +10,7 @@ pip install flet-stt
 
 ### App pyproject.toml setup
 
-For APK builds, declare the package and microphone permission:
+APK dependencies and microphone permission
 
 ```toml
 [project]
@@ -20,8 +20,7 @@ dependencies = ["flet>=0.82.0", "flet-stt"]
 "android.permission.RECORD_AUDIO" = true
 ```
 
-For local extension development, use this repository's `tool.flet.dev_packages`
-and `tool.flet.app.exclude` settings.
+Local development uses this repo's `tool.flet.dev_packages` and `tool.flet.app.exclude`.
 
 ## Quick start
 
@@ -52,18 +51,9 @@ More examples in [`examples/`](examples/).
 
 ## Common pitfalls
 
-### 1. Do not add FletStt to page.overlay or page.controls
+### 1. Automatic registration
 
-FletStt is a service, not a visual control. It registers itself automatically. Adding it to `page.overlay`, `page.controls`, or `page.add()` causes a red crash screen on Android with no useful error message.
-
-```python
-# WRONG - causes crash
-stt = FletStt()
-page.overlay.append(stt)
-
-# CORRECT - just instantiate
-stt = FletStt()
-```
+Adding this service to `page.overlay`, `page.controls` or `page.add()` crashes Android without diagnostics. Instantiate directly.
 
 ### 2. Rebuild before reinstalling
 
@@ -73,39 +63,39 @@ After manually changing `app.zip`, regenerate its hash and rebuild the APK.
 The `^7.4.0` dependency supports older SDKs; speech_to_text 7.5 requires
 Flutter 3.44/Dart 3.12. CI checks both SDK generations.
 
-### 3. on_device=True may silently produce no results
+### 3. Missing offline models
 
-On-device speech models may not be installed on the device. Recognition starts, status says "listening", but no results come back and no error fires. The default is `on_device=False` (cloud) which includes a 15-second timeout that fires a `cloud_recognition_timeout` error if nothing comes back.
+Silent sessions time out after 15 idle seconds. Check `await stt.offline_status(locale_id)` or `await stt.is_offline_available(locale_id)` (None if unknown). Android 13+ supports `await stt.download_model(locale_id)`. Recheck for `installed`. iOS reports capability only.
 
 ## API
 
 ### FletStt()
 
-Instantiate once. Assign event handlers before calling `listen()`.
+One active listener. Set handlers before `listen()`. Concurrent starts raise `recognizer_busy`.
 
 ### Events
 
 | Event | e.data | Description |
 |---|---|---|
-| `on_result` | `{"text": "...", "final": true, "confidence": 0.95, "alternates": [...]}` | Recognition result. `final=false` for partial results. |
-| `on_error` | `{"error": "...", "permanent": false}` | Error. Includes `cloud_recognition_timeout` when cloud returns nothing. |
-| `on_status` | `{"status": "listening"}` | Status: `"listening"`, `"notListening"`, `"done"`. |
+| `on_result` | `{"text": "...", "final": true, "confidence": 0.95, "alternates": [...]}` | `final=false` marks drafts. |
+| `on_error` | `{"error": "...", "permanent": false}` | Includes `cloud_recognition_timeout` and `on_device_timeout`. |
+| `on_status` | `{"status": "listening"}` | `listening`, `notListening`, `done`, `retrying`, `fallback`. |
 | `on_sound_level` | `{"level": -6.5}` | Mic dB level during listening. |
 
-Each event has a typed wrapper so you don't need to parse JSON manually:
+Typed wrappers decode JSON.
 
 | Wrapper | Fields | Example |
 |---|---|---|
-| `SttResult(e)` | `.text`, `.final`, `.confidence`, `.alternates` | `r = SttResult(e); print(r.text)` |
+| `SttResult(e)` | `.text`, `.segment`, `.transcript`, `.final`, `.confidence`, `.alternates` | `r = SttResult(e); print(r.text)` |
 | `SttErrorData(e)` | `.error`, `.permanent` | `err = SttErrorData(e); print(err.error)` |
-| `SttStatus(e)` | `.status`, `.listening`, `.done` | `s = SttStatus(e); if s.listening: ...` |
+| `SttStatus(e)` | `.status`, `.listening`, `.done`, `.restarting`, `.reason` | `s = SttStatus(e); if s.listening: ...` |
 | `SttSoundLevel(e)` | `.level` | `s = SttSoundLevel(e); print(s.level)` |
 
 ### Methods
 
-**`await initialize(debug_logging=False, final_timeout_seconds=2.0) -> bool`** - initialize recognizer,
-request mic permission. Call before `listen()`. `debug_logging` enables verbose native logs;
-`final_timeout_seconds` caps the wait for a final result after recognition ends.
+- `await stt.recognize_once(timeout=15, **options)` returns final text.
+- `await stt.dictate(field, append=True, continuous=True, **options)` starts at selection or end. `append=False` replaces all.
+- `await stt.initialize(debug_logging=False, final_timeout_seconds=2.0)` requests mic access before `listen()`. Options control logs and final wait.
 
 **`await listen(...)`**
 
@@ -115,14 +105,19 @@ request mic permission. Call before `listen()`. `debug_logging` enables verbose 
 | `listen_for_seconds` | `0` | Max duration. 0 = platform default (~60s). |
 | `pause_for_seconds` | `0` | Silence before auto-stop. 0 = platform default. |
 | `partial_results` | `True` | Fire `on_result` for partial results. |
-| `on_device` | `False` | Use on-device recognition. Default is cloud. |
+| `on_device` | `False` | Prefer offline over system default. |
 | `cancel_on_error` | `False` | Cancel on error instead of continuing. |
 | `sample_rate` | `0` | Hz. 0 = platform default. |
 | `listen_mode` | `"confirmation"` | `"confirmation"`, `"search"`, or `"dictation"`. |
-| `auto_punctuation` | `False` | Auto-insert punctuation (iOS only, no-op on Android). |
-| `enable_haptic_feedback` | `False` | Haptic feedback while listening (iOS only, no-op on Android). |
-| `cloud_timeout_seconds` | `15` | Seconds before `cloud_recognition_timeout` error. 0 = no timeout. Only when `on_device=False`. |
-| `continuous` | `False` | Auto-restart natively when the platform ends a session. Stops on `stop()`/`cancel()`, permanent errors, and cloud timeouts. |
+| `auto_punctuation` | `False` | iOS punctuation only. |
+| `enable_haptic_feedback` | `False` | iOS listening haptics only. |
+| `cloud_timeout_seconds` | `15` | Default recognizer idle seconds. Zero disables. |
+| `continuous` | `False` | Restart between phrases. Gaps possible. Stops on stop/cancel, fatal errors or idle timeout. |
+| `max_retries` | `4` | Consecutive retries with backoff. |
+| `cumulative` | `False` | Return transcript as text. |
+| `deduplicate` | `True` | Trim transcript overlaps. |
+| `on_device_timeout_seconds` | `15` | Offline idle seconds. Zero disables. |
+| `fallback_to_online` | `False` | Allow network-capable restart after offline failure. |
 
 **`await stop()`** - stop and get final result.
 
@@ -136,9 +131,9 @@ request mic permission. Call before `listen()`. `debug_logging` enables verbose 
 
 ## Platform notes
 
-- **Android**: Google Speech Services. On-device for ~50 languages. Auto-stops after ~5s silence / ~60s total. Requires `RECORD_AUDIO`.
-- **iOS**: Apple SFSpeechRecognizer. On-device since iOS 15 for major languages. Needs `NSSpeechRecognitionUsageDescription` and `NSMicrophoneUsageDescription` in Info.plist.
-- **Desktop/Web**: unsupported. On web, `speech_to_text` 7.4.0 returns empty transcripts (Dart-to-JS binding bug, [flutter#86621](https://github.com/flutter/flutter/issues/86621)), so STT yields no text. Android/iOS work.
+- **Android** requires `RECORD_AUDIO`. Google Speech Services supports ~50 offline languages. Typical limits are ~5s silence / ~60s total.
+- **iOS** uses Apple SFSpeechRecognizer (major languages offline since iOS 15). Set `NSSpeechRecognitionUsageDescription` and `NSMicrophoneUsageDescription` in Info.plist.
+- **Desktop/Web** unsupported. Web transcripts are empty with `speech_to_text` 7.4.0 ([Dart-to-JS bug](https://github.com/flutter/flutter/issues/86621)).
 
 ## Building APK
 

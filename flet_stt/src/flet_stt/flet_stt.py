@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -5,6 +6,8 @@ from typing import Optional
 
 import flet as ft
 from flet.controls.control_event import ControlEventHandler
+
+from .dictation import Dictation
 
 logger = logging.getLogger("flet_stt")
 
@@ -17,15 +20,11 @@ class SttError(Exception):
 
 @dataclass
 class SttResult:
-    """Parsed speech recognition result.
-
-    Usage:
-        def on_result(e):
-            r = SttResult(e)
-            print(r.text, r.final, r.confidence)
-    """
+    """One segment and its running transcript."""
 
     text: str
+    segment: str
+    transcript: str
     final: bool
     confidence: float
     alternates: list[dict] = field(default_factory=list)
@@ -33,6 +32,8 @@ class SttResult:
     def __init__(self, event):
         data = json.loads(event.data)
         self.text = data["text"]
+        self.segment = data.get("segment", self.text)
+        self.transcript = data.get("transcript", self.text)
         self.final = data["final"]
         self.confidence = data["confidence"]
         self.alternates = data.get("alternates", [])
@@ -59,19 +60,17 @@ class SttErrorData:
 
 @dataclass
 class SttStatus:
-    """Parsed speech recognition status change.
-
-    Usage:
-        def on_status(e):
-            s = SttStatus(e)
-            print(s.status)  # "listening", "notListening", or "done"
-    """
+    """Session status, restart and fallback details."""
 
     status: str
+    restarting: bool
+    reason: str
 
     def __init__(self, event):
         data = json.loads(event.data)
         self.status = data["status"]
+        self.restarting = data.get("restarting", False)
+        self.reason = data.get("reason", "")
 
     @property
     def listening(self) -> bool:
@@ -97,6 +96,10 @@ class SttSoundLevel:
     def __init__(self, event):
         data = json.loads(event.data)
         self.level = data["level"]
+
+
+def _dispatch_session(event):
+    event.control._receive(event)
 
 
 @ft.control("flet_stt")
@@ -133,7 +136,109 @@ class FletStt(ft.Service):
     on_error: Optional[ControlEventHandler["FletStt"]] = None
     on_status: Optional[ControlEventHandler["FletStt"]] = None
 
-    _initialized: bool = False
+    on_session: Optional[ControlEventHandler["FletStt"]] = None
+
+    def init(self):
+        super().init()
+        self._recognizer_ready = False
+        self.on_session = _dispatch_session
+        self._serial = 0
+        self._pending = None
+        self._draft = None
+
+    def _receive(self, event):
+        data = json.loads(event.data)
+        if data["id"] != self._serial:
+            return
+        name = data["name"]
+        if name == "result":
+            if self._draft:
+                self._draft.render(data["transcript"], data["final"])
+            elif data["final"] and data["text"]:
+                self._finish(text=data["text"])
+        elif name == "error":
+            self._finish(error=data["error"])
+        elif name == "status" and data["status"] == "done" and not data.get("restarting"):
+            self._finish(error="no_result")
+
+    def _finish(self, *, text=None, error=None):
+        self._serial += 1
+        pending, self._pending = self._pending, None
+        draft, self._draft = self._draft, None
+        if pending and not pending.done():
+            if error:
+                pending.set_exception(SttError(error))
+            else:
+                pending.set_result(text)
+        if draft:
+            draft.restore()
+
+    async def _prepare(self):
+        if self._pending or self._draft:
+            raise SttError("recognizer_busy")
+        if not self._recognizer_ready and not await self.initialize():
+            raise SttError("speech recognition unavailable")
+        if self._pending or self._draft:
+            raise SttError("recognizer_busy")
+        self._serial += 1
+        return self._serial
+
+    async def recognize_once(self, *, timeout: float = 15, **options) -> str:
+        """Return the first final phrase or raise TimeoutError or SttError."""
+        if timeout <= 0 or options.pop("continuous", False):
+            raise ValueError("use a positive timeout and one session")
+        token = await self._prepare()
+        pending = self._pending = asyncio.get_running_loop().create_future()
+        try:
+            async with asyncio.timeout(timeout):
+                await self.listen(_session_id=token, **options)
+                return await pending
+        except (TimeoutError, asyncio.CancelledError):
+            if self._serial == token:
+                pending.cancel()
+                await self.cancel()
+            raise
+        finally:
+            if self._serial == token:
+                self._pending = None
+                self._serial += 1
+
+    async def dictate(
+        self, field: ft.TextField, *, append: bool = True, continuous: bool = True, **options
+    ) -> None:
+        """Start live dictation at the selection or end. append=False replaces all."""
+        token = await self._prepare()
+        options.setdefault("listen_mode", "dictation")
+        self._draft = Dictation(field, append)
+        try:
+            await self.listen(_session_id=token, continuous=continuous, **options)
+        except asyncio.CancelledError:
+            if token == self._serial:
+                await self.cancel()
+            raise
+        except Exception:
+            if token == self._serial:
+                self._finish()
+            raise
+
+    async def offline_status(self, locale_id: str = "") -> str:
+        """Android reports installed, pending or downloadable. iOS reports available."""
+        return self._check_error(await self._invoke_method(
+            method_name="offline_status", arguments=locale_id
+        )) or "unknown"
+
+    async def is_offline_available(self, locale_id: str = "") -> bool | None:
+        """Return None when the platform cannot check."""
+        status = await self.offline_status(locale_id)
+        if status in {"unsupported", "unknown"}:
+            return None
+        return status in {"installed", "available"}
+
+    async def download_model(self, locale_id: str = "") -> str:
+        """Request Android 13+ installation. Recheck offline_status for completion."""
+        return self._check_error(await self._invoke_method(
+            method_name="download_model", arguments=locale_id
+        )) or "unsupported"
 
     def _check_error(self, result):
         """Check if Dart returned an error and raise if so."""
@@ -181,7 +286,7 @@ class FletStt(ft.Service):
         )
         checked = self._check_error(result)
         if checked == "true":
-            self._initialized = True
+            self._recognizer_ready = True
             return True
         if result is None:
             return False
@@ -206,39 +311,34 @@ class FletStt(ft.Service):
         enable_haptic_feedback: bool = False,
         cloud_timeout_seconds: int = 15,
         continuous: bool = False,
+        cumulative: bool = False,
+        deduplicate: bool = True,
+        max_retries: int = 4,
+        on_device_timeout_seconds: int = 15,
+        fallback_to_online: bool = False,
+        _session_id: int | None = None,
     ) -> None:
-        """Start listening for speech.
+        """Start recognition after initialize(). Busy sessions raise SttError.
 
-        Args:
-            locale_id: BCP-47 locale (e.g. "en_US", "ro_RO"). Empty = system default.
-            listen_for_seconds: Max listen duration in seconds. 0 = platform default
-                (typically ~60s on Android before auto-stop).
-            pause_for_seconds: Auto-stop after this many seconds of silence. 0 = platform default.
-            partial_results: If True, on_result fires for partial (non-final) results
-                during recognition, not just the final result.
-            on_device: Use on-device recognition. Default is False (cloud) because
-                on-device models may not be installed and fail silently with no results.
-            cancel_on_error: If True, cancel recognition on error instead of continuing.
-            sample_rate: Audio sample rate in Hz. 0 = platform default.
-            listen_mode: Recognition mode. One of:
-                - "confirmation": short phrases, yes/no responses (default)
-                - "search": search query input
-                - "dictation": longer free-form text
-            auto_punctuation: Automatically insert punctuation (iOS only, no-op on Android).
-            enable_haptic_feedback: Haptic feedback while listening (iOS only, no-op on Android).
-            cloud_timeout_seconds: Seconds to wait for cloud recognition before firing a
-                cloud_recognition_timeout error. 0 = no timeout. Only applies when
-                on_device=False. Default is 15.
-            continuous: Restart listening automatically (on the native side) each
-                time the platform ends a session (silence timeout or max duration).
-                Each session still delivers its own final on_result. Restarting
-                stops on stop(), cancel(), permanent errors, and cloud timeouts.
+        locale_id defaults to the system locale. listen_for_seconds, pause_for_seconds
+        and sample_rate default to platform settings. listen_mode accepts confirmation,
+        search or dictation. Punctuation and haptics require iOS.
 
-        Raises:
-            SttError: If listening fails to start.
+        partial_results enables drafts. continuous restarts after finals and backs
+        off for up to max_retries consecutive failures unless cancel_on_error.
+        cumulative returns the transcript in text. deduplicate trims overlapping words.
+        stop() requests a final result. cancel() discards the draft.
+
+        on_device requests local recognition. Only fallback_to_online permits switching
+        to the default recognizer after model failure or inactivity. Both idle timers
+        reset on partial results. Set the corresponding timeout to zero to disable it.
         """
-        if not self._initialized:
+        if not self._recognizer_ready:
             raise SttError("call initialize() before listen()")
+        if min(max_retries, on_device_timeout_seconds, cloud_timeout_seconds) < 0:
+            raise ValueError("timeouts and max_retries must be nonnegative")
+        if _session_id is None and (self._pending or self._draft):
+            raise SttError("recognizer_busy")
         result = await self._invoke_method(
             method_name="listen",
             arguments={
@@ -254,6 +354,12 @@ class FletStt(ft.Service):
                 "enable_haptic_feedback": enable_haptic_feedback,
                 "cloud_timeout_seconds": cloud_timeout_seconds,
                 "continuous": continuous,
+                "max_retries": max_retries,
+                "on_device_timeout_seconds": on_device_timeout_seconds,
+                "fallback_to_online": fallback_to_online,
+                "cumulative": cumulative,
+                "deduplicate": deduplicate,
+                **({"session_id": _session_id} if _session_id is not None else {}),
             },
         )
         self._check_error(result)
@@ -269,7 +375,7 @@ class FletStt(ft.Service):
         Raises:
             SttError: If the stop operation fails.
         """
-        if not self._initialized:
+        if not self._recognizer_ready:
             raise SttError("call initialize() before stop()")
         result = await self._invoke_method(method_name="stop")
         self._check_error(result)
@@ -285,8 +391,9 @@ class FletStt(ft.Service):
         Raises:
             SttError: If the cancel operation fails.
         """
-        if not self._initialized:
+        if not self._recognizer_ready:
             raise SttError("call initialize() before cancel()")
+        self._finish(error="cancelled")
         result = await self._invoke_method(method_name="cancel")
         self._check_error(result)
         if result is not None and result != "ok":
@@ -306,7 +413,7 @@ class FletStt(ft.Service):
         Raises:
             SttError: If not initialized or not currently listening.
         """
-        if not self._initialized:
+        if not self._recognizer_ready:
             raise SttError("call initialize() before change_pause_for()")
         result = await self._invoke_method(method_name="change_pause_for", arguments=seconds)
         self._check_error(result)
