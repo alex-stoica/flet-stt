@@ -1,12 +1,12 @@
 [project]
 name = "flet-stt"
-version = "0.2.1"
+version = "0.2.2"
 description = "Speech-to-text for Flet apps via OS-native recognition (Android/iOS)"
 requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
 authors = [
-    {name = "Alex Stoica", email = "alexstoica@protonmail.com"},
+    {name = "Alex Stoica"},
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -26,9 +26,12 @@ Homepage = "https://github.com/alex-stoica/flet-stt"
 Repository = "https://github.com/alex-stoica/flet-stt"
 Issues = "https://github.com/alex-stoica/flet-stt/issues"
 
+[tool.hatch.build]
+exclude = ["**/build/**", "**/.dart_tool/**", "**/__pycache__/**", "**/pubspec.lock", "**/pubspec_overrides.yaml", "**/.flutter-plugins-dependencies"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/flet_stt", "src/flutter"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"

@@ -12,6 +12,8 @@ class SttService extends FletService {
   final SpeechToText _speech = SpeechToText();
   bool _initialized = false;
   Timer? _cloudTimer;
+  Duration? _idleTimeout;
+  int _session = 0;
   bool _continuous = false;
   Map<String, dynamic>? _listenArgs;
   Timer? _restartTimer;
@@ -56,13 +58,21 @@ class SttService extends FletService {
     });
   }
 
+  void _armCloudTimer() {
+    _cloudTimer?.cancel();
+    final timeout = _idleTimeout;
+    if (timeout != null) _cloudTimer = Timer(timeout, _onCloudTimeout);
+  }
+
   void _cancelCloudTimer() {
+    _session++;
+    _idleTimeout = null;
     _cloudTimer?.cancel();
     _cloudTimer = null;
   }
 
   void _onCloudTimeout() {
-    _cloudTimer = null;
+    _cancelCloudTimer();
     // Don't auto-restart into another silent timeout (e.g. offline device).
     _stopContinuous();
     control.triggerEvent("error", jsonEncode({
@@ -84,6 +94,7 @@ class SttService extends FletService {
   }
 
   void _onStatus(String status) {
+    if (status == "done") _cancelCloudTimer();
     control.triggerEvent("status", jsonEncode({
       "status": status,
     }));
@@ -95,7 +106,12 @@ class SttService extends FletService {
   }
 
   void _onResult(SpeechRecognitionResult result) {
-    _cancelCloudTimer();
+    if (result.finalResult) {
+      _idleTimeout = null;
+      _cloudTimer?.cancel();
+    } else {
+      _armCloudTimer();
+    }
     control.triggerEvent("result", jsonEncode({
       "text": result.recognizedWords,
       "final": result.finalResult,
@@ -128,32 +144,38 @@ class SttService extends FletService {
     final enableHapticFeedback = a["enable_haptic_feedback"] as bool? ?? false;
     final cloudTimeoutSeconds = a["cloud_timeout_seconds"] as int? ?? 15;
 
-    await _speech.listen(
-      onResult: _onResult,
-      onSoundLevelChange: _onSoundLevel,
-      listenOptions: SpeechListenOptions(
-        partialResults: partialResults,
-        onDevice: onDevice,
-        cancelOnError: cancelOnError,
-        sampleRate: sampleRate > 0 ? sampleRate : 0,
-        listenMode: listenMode,
-        autoPunctuation: autoPunctuation,
-        enableHapticFeedback: enableHapticFeedback,
-        localeId: localeId.isNotEmpty ? localeId : null,
-        listenFor: listenForSeconds > 0
-            ? Duration(seconds: listenForSeconds)
-            : null,
-        pauseFor: pauseForSeconds > 0
-            ? Duration(seconds: pauseForSeconds)
-            : null,
-      ),
-    );
     _cancelCloudTimer();
+    final session = _session;
     if (!onDevice && cloudTimeoutSeconds > 0) {
-      _cloudTimer = Timer(
-        Duration(seconds: cloudTimeoutSeconds),
-        _onCloudTimeout,
+      _idleTimeout = Duration(seconds: cloudTimeoutSeconds);
+      _armCloudTimer();
+    }
+    try {
+      await _speech.listen(
+        onResult: (result) {
+          if (_session == session) _onResult(result);
+        },
+        onSoundLevelChange: _onSoundLevel,
+        listenOptions: SpeechListenOptions(
+          partialResults: partialResults,
+          onDevice: onDevice,
+          cancelOnError: cancelOnError,
+          sampleRate: sampleRate > 0 ? sampleRate : 0,
+          listenMode: listenMode,
+          autoPunctuation: autoPunctuation,
+          enableHapticFeedback: enableHapticFeedback,
+          localeId: localeId.isNotEmpty ? localeId : null,
+          listenFor: listenForSeconds > 0
+              ? Duration(seconds: listenForSeconds)
+              : null,
+          pauseFor: pauseForSeconds > 0
+              ? Duration(seconds: pauseForSeconds)
+              : null,
+        ),
       );
+    } catch (_) {
+      if (_session == session) _cancelCloudTimer();
+      rethrow;
     }
   }
 
@@ -199,7 +221,8 @@ class SttService extends FletService {
 
         case "stop":
           _stopContinuous();
-          _cancelCloudTimer();
+          _idleTimeout = null;
+          _cloudTimer?.cancel();
           await _speech.stop();
           return "ok";
 

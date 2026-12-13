@@ -121,5 +121,19 @@ void main() {
     await notify('notifyStatus', 'done');
     await tester.pump(const Duration(seconds: 3));
     expect(listens(), 3);
+
+    await invoke('listen', {...options, 'cloud_timeout_seconds': 2});
+    await notify('notifyStatus', 'listening');
+    await tester.pump(const Duration(milliseconds: 1500));
+    await notify('textRecognition', jsonEncode({
+      'alternates': [{'recognizedWords': 'unfinished', 'confidence': 0.9}],
+      'resultType': ResultType.partial.value,
+    }));
+    await tester.pump(const Duration(seconds: 1));
+    expect(control.events['error'], isNull);
+    await tester.pump(const Duration(seconds: 1));
+    expect(control.events['error']!.single['error'], 'cloud_recognition_timeout');
+    await tester.pump(const Duration(seconds: 3));
+    expect(listens(), 4);
   });
 }
