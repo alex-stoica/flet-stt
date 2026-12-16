@@ -210,6 +210,42 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(SttError, "no_result"):
             await task
 
+    async def test_timeout_bounds_startup_and_cleanup(self):
+        for stalled in ("initialize", "cancel"):
+            called = asyncio.Event()
+            release = asyncio.Event()
+
+            async def invoke(method_name, **kwargs):
+                if method_name == stalled:
+                    called.set()
+                    await release.wait()
+                return True if method_name == "initialize" else "ok"
+
+            self.stt._recognizer_ready = stalled == "cancel"
+            self.stt.initialize = lambda: invoke("initialize")
+            self.stt._invoke_method = invoke
+            task = asyncio.create_task(self.stt.recognize_once(timeout=0.02))
+            try:
+                done, _ = await asyncio.wait([task], timeout=0.5)
+                self.assertIn(task, done)
+                self.assertTrue(called.is_set())
+                with self.assertRaises(TimeoutError):
+                    await task
+                self.assertIsNone(self.stt._pending)
+            finally:
+                release.set()
+                if self.stt._cleanup:
+                    await self.stt._cleanup
+
+    async def test_invalid_utf16_boundary_preserves_text(self):
+        for start, end in [(2, 2), (1, 2), (3, 2)]:
+            field = ft.TextField(value="A\U0001f642B", selection=ft.TextSelection(start, end))
+            await self.stt.dictate(field)
+            self.words("ok")
+            self.assertEqual(field.value, "A\U0001f642B ok")
+            await self.stt.cancel()
+            self.assertEqual(field.value, "A\U0001f642B")
+
     async def test_timeout_and_cancel_propagate(self):
         with self.assertRaises(TimeoutError):
             await self.stt.recognize_once(timeout=0.01)

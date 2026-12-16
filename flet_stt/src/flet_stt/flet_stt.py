@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -143,6 +144,7 @@ class FletStt(ft.Service):
         self._recognizer_ready = False
         self.on_session = _dispatch_session
         self._serial = 0
+        self._cleanup = None
         self._pending = None
         self._draft = None
 
@@ -173,7 +175,16 @@ class FletStt(ft.Service):
         if draft:
             draft.restore()
 
+    async def _cancel_native(self):
+        try:
+            async with asyncio.timeout(2):
+                await self._invoke_method(method_name="cancel")
+        except Exception:
+            logger.warning("Speech cancellation failed", exc_info=True)
+
     async def _prepare(self):
+        if self._cleanup is not None:
+            await asyncio.shield(self._cleanup)
         if self._pending or self._draft:
             raise SttError("recognizer_busy")
         if not self._recognizer_ready and not await self.initialize():
@@ -185,18 +196,21 @@ class FletStt(ft.Service):
 
     async def recognize_once(self, *, timeout: float = 15, **options) -> str:
         """Return the first final phrase or raise TimeoutError or SttError."""
-        if timeout <= 0 or options.pop("continuous", False):
+        if not math.isfinite(timeout) or timeout <= 0 or options.pop("continuous", False):
             raise ValueError("use a positive timeout and one session")
-        token = await self._prepare()
-        pending = self._pending = asyncio.get_running_loop().create_future()
+        token = None
         try:
             async with asyncio.timeout(timeout):
+                token = await self._prepare()
+                pending = self._pending = asyncio.get_running_loop().create_future()
                 await self.listen(_session_id=token, **options)
                 return await pending
         except (TimeoutError, asyncio.CancelledError):
             if self._serial == token:
                 pending.cancel()
-                await self.cancel()
+                self._finish()
+                self._cleanup = asyncio.create_task(self._cancel_native())
+                await asyncio.sleep(0)
             raise
         finally:
             if self._serial == token:

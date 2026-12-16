@@ -1,6 +1,6 @@
 name: flet_stt
 description: Speech-to-text for Flet
-version: 0.3.0
+version: 0.3.1
 publish_to: none
 
 flutter:

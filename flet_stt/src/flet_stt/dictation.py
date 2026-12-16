@@ -23,8 +23,12 @@ class Dictation:
             start, end = sorted((self.selection.base_offset, self.selection.extent_offset))
             if 0 <= start <= end <= _units(self.original):
                 raw = self.original.encode("utf-16-le")
-                self.left = raw[:start * 2].decode("utf-16-le", "ignore")
-                self.right = raw[end * 2:].decode("utf-16-le", "ignore")
+                try:
+                    left = raw[:start * 2].decode("utf-16-le")
+                    right = raw[end * 2:].decode("utf-16-le")
+                except UnicodeDecodeError:
+                    return
+                self.left, self.right = left, right
 
     def render(self, text, final):
         if (self.field.value or "") != self.last:
