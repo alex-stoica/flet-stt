@@ -65,7 +65,7 @@ Flutter 3.44/Dart 3.12. CI checks both SDK generations.
 
 ### 3. Missing offline models
 
-Silent sessions time out after 15 idle seconds. Check `await stt.offline_status(locale_id)` or `await stt.is_offline_available(locale_id)` (None if unknown). Android 13+ supports `await stt.download_model(locale_id)`. Recheck for `installed`. iOS reports capability only.
+Idle timeout defaults to 15s. Check `offline_status(locale_id)` or `is_offline_available(locale_id)` (None if unknown). Android 13+ offers `download_model(locale_id)`. Recheck for `installed`. iOS reports capability.
 
 ## API
 
@@ -105,7 +105,7 @@ Typed wrappers decode JSON.
 | `listen_for_seconds` | `0` | Max duration. 0 = platform default (~60s). |
 | `pause_for_seconds` | `0` | Silence before auto-stop. 0 = platform default. |
 | `partial_results` | `True` | Fire `on_result` for partial results. |
-| `on_device` | `False` | Prefer offline over system default. |
+| `on_device` | `False` | Require model confirmation unless fallback enabled. |
 | `cancel_on_error` | `False` | Cancel on error instead of continuing. |
 | `sample_rate` | `0` | Hz. 0 = platform default. |
 | `listen_mode` | `"confirmation"` | `"confirmation"`, `"search"`, or `"dictation"`. |
@@ -115,7 +115,7 @@ Typed wrappers decode JSON.
 | `continuous` | `False` | Restart between phrases. Gaps possible. Stops on stop/cancel, fatal errors or idle timeout. |
 | `max_retries` | `4` | Consecutive retries with backoff. |
 | `cumulative` | `False` | Return transcript as text. |
-| `deduplicate` | `True` | Trim transcript overlaps. |
+| `deduplicate` | `True` | Trim overlaps. False preserves repetition. |
 | `on_device_timeout_seconds` | `15` | Offline idle seconds. Zero disables. |
 | `fallback_to_online` | `False` | Allow network-capable restart after offline failure. |
 

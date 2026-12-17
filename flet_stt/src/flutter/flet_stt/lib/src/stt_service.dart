@@ -38,6 +38,7 @@ class SttService extends FletService {
   int _generation = 0;
   int _failures = 0;
   Timer? _timer;
+  Timer? _startup;
   Duration? _idle;
   Map<String, dynamic> _args = {};
   final _transcript = Transcript();
@@ -99,6 +100,7 @@ class SttService extends FletService {
 
   void _release() {
     _active = false;
+    _startup?.cancel();
     _timer?.cancel();
     _generation++;
     _timer = null;
@@ -153,6 +155,7 @@ class SttService extends FletService {
 
   void _restart(Duration delay, {bool cancel = false}) {
     _active = false;
+    _startup?.cancel();
     _timer?.cancel();
     final generation = ++_generation;
     if (cancel) unawaited(_serial(() => _speech.cancel()));
@@ -218,6 +221,7 @@ class SttService extends FletService {
 
   void _status(String status) {
     if (!_active) return;
+    if (status == 'listening' || status == 'done') _startup?.cancel();
     if (status != 'done') {
       _emit('status', {'status': status});
       return;
@@ -249,6 +253,7 @@ class SttService extends FletService {
 
   void _result(SpeechRecognitionResult result) {
     if (!_active || _final) return;
+    _startup?.cancel();
     final words = result.recognizedWords;
     _final = result.finalResult && words.trim().isNotEmpty;
     if (_final) {
@@ -316,6 +321,13 @@ class SttService extends FletService {
         15,
       );
       _armIdle();
+      _startup?.cancel();
+      _startup = Timer(const Duration(seconds: 5), () {
+        if (!_owns || generation != _generation || !_active || _stopping) return;
+        _emit('error', {'error': 'listen_not_confirmed', 'permanent': false});
+        _emit('status', {'status': 'done'});
+        unawaited(_cancel());
+      });
       await _listenNative(
         WeakReference(this),
         generation,
@@ -355,7 +367,7 @@ class SttService extends FletService {
           args['locale_id'] as String? ?? '',
         );
         if (!_owns || generation != _generation) return 'error:cancelled';
-        if (const {'downloadable', 'pending', 'unavailable'}.contains(status)) {
+        if (!const {'installed', 'available'}.contains(status)) {
           if (args['fallback_to_online'] != true) {
             _release();
             return 'error:offline_model_$status';
@@ -403,6 +415,7 @@ class SttService extends FletService {
           return await _listen(Map<String, dynamic>.from(args as Map));
         case 'stop':
           if (!_owns || _stopping) return 'ok';
+          _startup?.cancel();
           _stopping = true;
           if (!_active) {
             _done();

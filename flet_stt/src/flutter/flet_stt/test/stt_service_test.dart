@@ -157,6 +157,19 @@ void main() {
     expect(t.add('da', true), 'da da');
   });
 
+  testWidgets('missing startup signal releases ownership even without idle timeout', (tester) async {
+    final lab = Lab(tester)..model = 'unknown';
+    addTearDown(lab.close);
+    await lab.start();
+    expect(await lab.call('listen', {'on_device': true}), 'error:offline_model_unknown');
+    expect(lab.listens, 0);
+    expect(await lab.call('listen', {'cloud_timeout_seconds': 0}), 'ok');
+    await tester.pump(const Duration(seconds: 6));
+    expect(lab.control.events['error']!.last['error'], 'listen_not_confirmed');
+    expect(await lab.call('listen', {}), 'ok');
+    await lab.call('cancel');
+  });
+
   testWidgets('only the owner can stop, cancel or receive callbacks', (
     tester,
   ) async {

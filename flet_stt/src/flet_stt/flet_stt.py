@@ -144,6 +144,8 @@ class FletStt(ft.Service):
         self._recognizer_ready = False
         self.on_session = _dispatch_session
         self._serial = 0
+        self._final_wait = 2.0
+        self._stop_timer = None
         self._cleanup = None
         self._pending = None
         self._draft = None
@@ -165,6 +167,9 @@ class FletStt(ft.Service):
 
     def _finish(self, *, text=None, error=None):
         self._serial += 1
+        if self._stop_timer is not None:
+            self._stop_timer.cancel()
+            self._stop_timer = None
         pending, self._pending = self._pending, None
         draft, self._draft = self._draft, None
         if pending and not pending.done():
@@ -302,6 +307,7 @@ class FletStt(ft.Service):
         )
         checked = self._check_error(result)
         if checked == "true":
+            self._final_wait = final_timeout_seconds
             self._recognizer_ready = True
             return True
         if result is None:
@@ -383,37 +389,50 @@ class FletStt(ft.Service):
             raise SttError("listen_not_confirmed")
 
     async def stop(self) -> None:
-        """Stop listening and trigger the final recognition result.
-
-        After calling stop(), you'll receive one last on_result event with
-        final=True containing the complete recognized text.
-
-        Raises:
-            SttError: If the stop operation fails.
-        """
+        """Request final text, raising SttError on failure."""
         if not self._recognizer_ready:
             raise SttError("call initialize() before stop()")
-        result = await self._invoke_method(method_name="stop")
-        self._check_error(result)
-        if result is not None and result != "ok":
-            logger.debug("stop() returned unexpected: %s", result)
+        session = self._serial
+        def expire():
+            if session == self._serial:
+                self._finish(error="stop_timeout")
+                self._cleanup = asyncio.create_task(self._cancel_native())
+
+        try:
+            async with asyncio.timeout(2):
+                result = await self._invoke_method(method_name="stop")
+                self._check_error(result)
+                if result != "ok":
+                    raise SttError("stop_not_confirmed")
+                if session == self._serial and (self._draft or self._pending) and self._stop_timer is None:
+                    self._stop_timer = asyncio.get_running_loop().call_later(self._final_wait + 1, expire)
+        except (Exception, asyncio.CancelledError) as exc:
+            if session == self._serial:
+                self._finish(error="stop_failed")
+                self._cleanup = asyncio.create_task(self._cancel_native())
+                await asyncio.shield(self._cleanup)
+            if isinstance(exc, TimeoutError):
+                raise SttError("stop_timeout") from exc
+            raise
 
     async def cancel(self) -> None:
-        """Cancel listening without triggering a final result.
-
-        Use this when the user wants to discard the current recognition
-        session entirely.
-
-        Raises:
-            SttError: If the cancel operation fails.
-        """
+        """Discard the draft. Raise SttError if cancellation fails."""
         if not self._recognizer_ready:
             raise SttError("call initialize() before cancel()")
         self._finish(error="cancelled")
-        result = await self._invoke_method(method_name="cancel")
-        self._check_error(result)
-        if result is not None and result != "ok":
-            logger.debug("cancel() returned unexpected: %s", result)
+        async def cancel_native():
+            try:
+                async with asyncio.timeout(2):
+                    result = await self._invoke_method(method_name="cancel")
+                    self._check_error(result)
+            except TimeoutError as exc:
+                raise SttError("cancel_timeout") from exc
+        operation = self._cleanup = asyncio.create_task(cancel_native())
+        try:
+            await asyncio.shield(operation)
+        finally:
+            if self._cleanup is operation:
+                self._cleanup = None
 
     async def change_pause_for(self, seconds: int) -> None:
         """Change the silence timeout while listening.

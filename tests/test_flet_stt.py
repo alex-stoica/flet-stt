@@ -49,6 +49,19 @@ class EventWrapperTests(unittest.TestCase):
 
 
 class FletSttMethodTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unconfirmed_stop_releases_only_the_current_draft(self):
+        stt = FletStt()
+        stt._recognizer_ready = True
+        field = ft.TextField(value="draft")
+        for reply in (None, "error:stop_failed"):
+            with patch.object(FletStt, "_invoke_method", side_effect=["ok", reply, "ok", "ok", "ok"]):
+                await stt.dictate(field)
+                with self.assertRaises(SttError):
+                    await stt.stop()
+                await stt.dictate(field)
+                await stt.cancel()
+                self.assertEqual(field.value, "draft")
+
     def test_handler_does_not_retain_service(self):
         import weakref
         service = FletStt()
