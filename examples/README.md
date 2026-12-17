@@ -10,7 +10,7 @@ Minimal example. Tap the mic, speak, see the result. Good starting point for und
 
 ## continuous.py
 
-Auto-restarts recognition after Android's silence timeout, creating pseudo-continuous dictation. Demonstrates the `on_status` / `on_error` callback pattern for robust restart logic. Handles `cloud_recognition_timeout` by stopping the restart loop.
+Uses continuous dictation after Android silence timeouts and reports status and errors, including cloud timeouts.
 
 ## locale_picker.py
 

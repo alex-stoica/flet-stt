@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name = 'flet_stt'
-  s.version = '0.3.0'
+  s.version = '0.3.2'
   s.summary = 'Native speech recognition for Flet'
   s.homepage = 'https://github.com/alex-stoica/flet-stt'
   s.license = { :type => 'MIT' }

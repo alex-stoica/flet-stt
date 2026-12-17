@@ -228,7 +228,9 @@ class FletStt(ft.Service):
             await self.listen(_session_id=token, continuous=continuous, **options)
         except asyncio.CancelledError:
             if token == self._serial:
-                await self.cancel()
+                self._finish()
+                self._cleanup = asyncio.create_task(self._cancel_native())
+                await asyncio.sleep(0)
             raise
         except Exception:
             if token == self._serial:
@@ -377,8 +379,8 @@ class FletStt(ft.Service):
             },
         )
         self._check_error(result)
-        if result is not None and result != "ok":
-            logger.debug("listen() returned unexpected: %s", result)
+        if result != "ok":
+            raise SttError("listen_not_confirmed")
 
     async def stop(self) -> None:
         """Stop listening and trigger the final recognition result.

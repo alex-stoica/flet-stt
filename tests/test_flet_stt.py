@@ -246,6 +246,32 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
             await self.stt.cancel()
             self.assertEqual(field.value, "A\U0001f642B")
 
+    async def test_dictation_requires_confirmation_and_preserves_cancellation(self):
+        field = ft.TextField(value="draft")
+
+        async def unconfirmed(**kwargs):
+            return None
+
+        self.stt._invoke_method = unconfirmed
+        with self.assertRaisesRegex(SttError, "listen_not_confirmed"):
+            await self.stt.dictate(field)
+        self.assertIsNone(self.stt._draft)
+
+        async def stalled(method_name, **kwargs):
+            if method_name == "listen":
+                self.ready.set()
+                await asyncio.Event().wait()
+            raise RuntimeError("cancel failed")
+
+        self.stt._invoke_method = stalled
+        task = asyncio.create_task(self.stt.dictate(field))
+        await asyncio.wait_for(self.ready.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        self.assertIsNone(self.stt._draft)
+        self.assertEqual(field.value, "draft")
+
     async def test_timeout_and_cancel_propagate(self):
         with self.assertRaises(TimeoutError):
             await self.stt.recognize_once(timeout=0.01)

@@ -35,7 +35,7 @@ def main(page: ft.Page):
 
         locales = await stt.locales()
         locale_dropdown.options = [
-            ft.Option(key=loc["id"], text=f"{loc['name']} ({loc['id']})")
+            ft.DropdownOption(key=loc["id"], text=f"{loc['name']} ({loc['id']})")
             for loc in locales
         ]
         page.update()
@@ -44,7 +44,7 @@ def main(page: ft.Page):
         nonlocal selected_locale
         selected_locale = e.control.value
 
-    locale_dropdown.on_change = on_locale_select
+    locale_dropdown.on_select = on_locale_select
 
     async def listen_selected(e):
         if not selected_locale:
